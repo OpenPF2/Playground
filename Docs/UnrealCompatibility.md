@@ -4,7 +4,7 @@ OpenPF2, Playground, and EnhancedUnrealSpecs have passed the Win64 matrix below.
 
 ## Validated patch versions
 
-Validation completed on 2026-10-19 using the same source and asset fingerprint, `A71692A74F28EC1181E32CCCB1660D31061295EA682C48971591FEE45FEE1895`.
+Validation completed on 2026-12-29 UTC using the same source and asset fingerprint, `87FF673D21AD3A14B3C0708AB4A0A04D5758192DBE36BAC5EFD50785253B08B1`.
 
 | Engine patch | MSVC selected | Windows SDK | Offscreen RHI | Blueprint warnings | All six stages |
 | --- | --- | --- | --- | --- | --- |
@@ -13,21 +13,23 @@ Validation completed on 2026-10-19 using the same source and asset fingerprint, 
 | 5.5.4 | 14.38.33145 | 10.0.22621.0 | D3D12 | 0 | Passed |
 | 5.6.1 | 14.38.33145 | 10.0.22621.0 | D3D12 | 0 | Passed |
 | 5.7.4 | 14.44.35228 | 10.0.22621.0 | D3D12 | 2 | Passed |
-| 5.8.3 | 14.44.35228 | 10.0.22621.0 | D3D12 | 2 | Passed |
+| 5.8.4 | 14.44.35228 | 10.0.22621.0 | D3D12 | 2 | Passed |
 
-Every row passed Development Editor and Game builds, all 1,886 OpenPF2 and 71 EnhancedUnrealSpecs cases, compilation of 257 Blueprints, Soul Cave cooking and packaging, delayed offscreen rendering with normal shutdown, and a loopback server/client connection. There were zero C++, C#, or linker warnings, zero failed or skipped tests, and zero Blueprint errors or load failures. All six screenshots were visually inspected.
+Every row passed Development Editor and Game builds, all 1,887 OpenPF2 and 71 EnhancedUnrealSpecs cases, compilation of 257 Blueprints, Soul Cave cooking and packaging, delayed offscreen rendering with normal shutdown, and a loopback server/client connection. There were zero C++, C#, or linker warnings, zero failed or skipped tests, and zero Blueprint errors or load failures. The automated smoke check required a screenshot from each run.
 
 The installed MSVC directories are `14.36.32532`, `14.38.33130`, and `14.44.35207`; the table records the actual toolchain versions reported by UBT. The local result table (`results.md` in the output directory) links each engine's logs, test reports, screenshot, and package. Full warnings and toolchain paths are retained in each `result.json`.
 
 ### Rendering scope
 
-UE 5.3.2's D3D12 `-RenderOffscreen` path emits a handled `SwapChain4.GetReference()` ensure during viewport initialization in this installed engine. Its validated offscreen run uses the project's supported D3D11 SM5 backend through `-d3d11`. UE 5.4.4 through 5.8.3 use D3D12. The runner keeps runtime error and ensure checks enabled; it does not count the failing D3D12 offscreen probe as a pass.
+UE 5.3.2's D3D12 `-RenderOffscreen` path emits a handled `SwapChain4.GetReference()` ensure during viewport initialization in this installed engine. Its validated offscreen run uses the project's supported D3D11 SM5 backend through `-d3d11`. UE 5.4.4 through 5.8.4 use D3D12. The runner keeps runtime error and ensure checks enabled; it does not count the failing D3D12 offscreen probe as a pass.
 
 This matrix validates the listed backends and patch releases on Win64. It does not establish support for UE 5.3.2 D3D12 offscreen rendering or other untested graphics backends.
 
 ## Validated source revisions
 
-The 2026-10-19 run used OpenPF2 `c63f159e56f81140f23bd2c27369b8a76d305541` and EnhancedUnrealSpecs `a5a267751eb06f28be32802aa884559387903d26`. The OpenPF2 pin also includes the subsequent contributor documentation.
+The matrix above used the current pins, OpenPF2 `27c081b85bde91ca6007c9178a1065ea84f4d3f2` and EnhancedUnrealSpecs `9c64a341e50385bab1e00a24f31208dfc84743b2`. Each engine ran in sequence using the same project inputs. Generated outputs were cleaned between runs.
+
+The earlier 2026-10-19 matrix used OpenPF2 `c63f159` and EnhancedUnrealSpecs `a5a2677`. It covered UE 5.8.3 and 1,886 OpenPF2 tests.
 
 ## Target rules
 
@@ -49,7 +51,7 @@ The targets reject versions outside this range. Modules inherit the selected tar
 - Use `Misc/EngineVersionComparison.h` and `UE_VERSION_OLDER_THAN` for C++ API boundaries. Keep reflected layouts and Blueprint interfaces consistent across engines.
 - UE 5.4 introduced the array shrinking enum and reflected-map iterator accessor used by OpenPF2. UE 5.3 uses their older equivalents.
 - UE 5.5 introduced the ability asset-tag accessors, dynamic ability-spec tag accessor, replication/PIE accessors, and scoped automation flags used here.
-- On UE 5.8, the ability system component destructor detaches its active-effect container owner before base destruction. The installed 5.8.3 engine logs that owner's full path while deleting pending effects, after its outer actor may already have been purged. Detaching the dying owner prevents a shutdown access violation and leaves pending-effect cleanup enabled.
+- On UE 5.8, the ability system component destructor detaches its active-effect container owner before base destruction. During the October 2026 validation, UE 5.8.3 logged that owner's full path while deleting pending effects, after its outer actor could already have been purged. Detaching the dying owner prevents a shutdown access violation and leaves pending-effect cleanup enabled.
 - `AddDefaultAbilityTag` composes a new tag container without modifying its input. Ability constructors assign that result through the API available in their engine.
 - The spec declaration macros retain their invocation syntax. Use `EnhancedAutomationApplicationContextMask` for a context mask that compiles on every supported engine.
 - Author and save shared assets in UE 5.3. The validation runner marks its copied assets read-only and runs Blueprint compilation without resaving source packages.
