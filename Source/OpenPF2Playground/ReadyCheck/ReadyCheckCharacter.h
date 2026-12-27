@@ -9,6 +9,8 @@
 
 #include "ReadyCheckCharacter.generated.h"
 
+class USignalReadyGrantComponent;
+
 /** A sample participant who signals readiness once the owning player receives the ability grant. */
 UCLASS()
 class AReadyCheckCharacter : public APF2CharacterBase
@@ -16,6 +18,10 @@ class AReadyCheckCharacter : public APF2CharacterBase
 	GENERATED_BODY()
 
 private:
+	/** Grant source shared by the server and the owner's local replica. */
+	UPROPERTY(VisibleAnywhere, Category="Ready Check")
+	TObjectPtr<USignalReadyGrantComponent> ReadyGrant;
+
 	/** Public readiness state committed by the server. */
 	UPROPERTY(ReplicatedUsing=OnRep_Ready)
 	bool bReady = false;
@@ -42,7 +48,16 @@ public:
 	// =================================================================================================================
 	virtual void PawnClientRestart() override;
 
+#if !UE_BUILD_SHIPPING
+	virtual void PossessedBy(AController* NewController) override;
+#endif
+
 private:
+#if !UE_BUILD_SHIPPING
+	/** In Gauntlet, check that refreshing preserves exactly one usable grant from the local component. */
+	void VerifyReadyGrant(const TCHAR* Observation);
+#endif
+
 	/** Requests the ability through the local player's ability system once its spec is available. */
 	void RequestReady();
 

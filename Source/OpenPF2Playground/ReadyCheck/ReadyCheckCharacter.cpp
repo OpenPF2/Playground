@@ -10,12 +10,12 @@
 
 #include <GameFramework/CharacterMovementComponent.h>
 #include <GameFramework/PlayerState.h>
-#include <UObject/ConstructorHelpers.h>
 
 #include <Net/UnrealNetwork.h>
 
 #include "OpenPF2Playground/OpenPF2Playground.h"
 #include "SignalReadyAbility.h"
+#include "SignalReadyGrantComponent.h"
 
 AReadyCheckCharacter::AReadyCheckCharacter()
 {
@@ -23,13 +23,7 @@ AReadyCheckCharacter::AReadyCheckCharacter()
 	this->SetActorEnableCollision(false);
 	this->GetCharacterMovement()->GravityScale = 0.0f;
 
-	static ConstructorHelpers::FClassFinder<USignalReadyAbility> Ability(
-		TEXT("/Game/OpenPF2Playground/ReadyCheck/GA_SignalReady")
-	);
-	if (Ability.Succeeded())
-	{
-		this->AdditionalGameplayAbilities.Add(Ability.Class);
-	}
+	this->ReadyGrant = this->CreateDefaultSubobject<USignalReadyGrantComponent>(TEXT("ReadyGrant"));
 }
 
 void AReadyCheckCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -72,6 +66,52 @@ void AReadyCheckCharacter::PawnClientRestart()
 	}
 }
 
+#if !UE_BUILD_SHIPPING
+void AReadyCheckCharacter::PossessedBy(AController* NewController)
+{
+	Super::PossessedBy(NewController);
+
+	this->VerifyReadyGrant(TEXT("ServerGrant"));
+}
+
+void AReadyCheckCharacter::VerifyReadyGrant(const TCHAR* Observation)
+{
+	if (!FParse::Param(FCommandLine::Get(), TEXT("VerifyReadyGrant")))
+	{
+		return;
+	}
+
+	const auto ReadHandle = [this]()
+	{
+		FGameplayAbilitySpecHandle Result;
+		for (const FGameplayAbilitySpec& Spec : this->GetAbilitySystemComponent()->GetActivatableAbilities())
+		{
+			if (Spec.Ability && Spec.Ability->IsA<USignalReadyAbility>())
+			{
+				if (Result.IsValid() || !Spec.Handle.IsValid() || (Spec.SourceObject.Get() != this->ReadyGrant.Get()))
+				{
+					return FGameplayAbilitySpecHandle();
+				}
+				Result = Spec.Handle;
+			}
+		}
+		return Result;
+	};
+
+	const FGameplayAbilitySpecHandle Initial = ReadHandle();
+	this->InitializeOrRefreshAbilities();
+	this->InitializeOrRefreshAbilities();
+
+	if (!Initial.IsValid() || (ReadHandle() != Initial) || (this->GetPlayerState() == nullptr))
+	{
+		UE_LOG(LogPf2Playground, Error, TEXT("ReadyCheck InvalidGrant %s"), Observation);
+		return;
+	}
+
+	UE_LOG(LogPf2Playground, Display, TEXT("ReadyCheck %s Player=%d"), Observation, this->GetPlayerState()->GetPlayerId());
+}
+#endif
+
 void AReadyCheckCharacter::RequestReady()
 {
 	UAbilitySystemComponent* Asc = this->GetAbilitySystemComponent();
@@ -81,20 +121,23 @@ void AReadyCheckCharacter::RequestReady()
 		return;
 	}
 
-	for (const FGameplayAbilitySpec& Spec : Asc->GetActivatableAbilities())
+	const FGameplayAbilitySpec* Spec = Asc->FindAbilitySpecFromClass(this->ReadyGrant->Ability);
+	if ((Spec == nullptr) || !Spec->SourceObject.IsValid())
 	{
-		if ((Spec.Ability != nullptr) && Spec.Ability->IsA<USignalReadyAbility>())
-		{
-			this->GetWorldTimerManager().ClearTimer(this->GrantTimer);
-			this->bRequested = true;
-			UE_LOG(LogPf2Playground, Display, TEXT("ReadyCheck Request Player=%d"), this->GetPlayerState()->GetPlayerId());
+		return;
+	}
 
-			if (!Asc->TryActivateAbility(Spec.Handle))
-			{
-				UE_LOG(LogPf2Playground, Error, TEXT("Could not request the readiness ability."));
-			}
-			return;
-		}
+	const FGameplayAbilitySpecHandle Handle = Spec->Handle;
+	this->GetWorldTimerManager().ClearTimer(this->GrantTimer);
+	this->bRequested = true;
+#if !UE_BUILD_SHIPPING
+	this->VerifyReadyGrant(TEXT("OwnerGrant"));
+#endif
+	UE_LOG(LogPf2Playground, Display, TEXT("ReadyCheck Request Player=%d"), this->GetPlayerState()->GetPlayerId());
+
+	if (!Asc->TryActivateAbility(Handle))
+	{
+		UE_LOG(LogPf2Playground, Error, TEXT("Could not request the readiness ability."));
 	}
 }
 
