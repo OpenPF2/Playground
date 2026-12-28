@@ -78,7 +78,7 @@ if ($Mode -eq 'Audit') {
 $editor = Join-Path $EngineRoot 'Engine\Binaries\Win64\UnrealEditor-Cmd.exe'
 $project = Join-Path $projectRoot 'OpenPF2Playground.uproject'
 $redirectConfig = Join-Path $projectRoot 'Plugins\OpenPF2\Config\DefaultGameplayTags.ini'
-$arguments = @($project, '-run=PF2MigrateGameplayTags', '-unattended', '-nop4', '-nosplash', '-nosound',
+$arguments = @($project, '-run=PF2RenameGameplayTags', '-unattended', '-nop4', '-nosplash', '-nosound',
     '-NullRHI', '-stdout', '-FullStdOutLogOutput', "-Manifest=$manifestPath", "-Report=$reportPath",
     "-RedirectConfig=$redirectConfig", "-abslog=$OutputRoot\$Mode.log")
 if ($Mode -eq 'Resave') { $arguments += '-Resave' }
