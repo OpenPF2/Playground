@@ -17,7 +17,7 @@ Validation completed on 2026-12-29 UTC using the same source and asset fingerpri
 
 Every row passed Development Editor and Game builds, all 1,887 OpenPF2 and 71 EnhancedUnrealSpecs cases, compilation of 257 Blueprints, Soul Cave cooking and packaging, delayed offscreen rendering with normal shutdown, and a loopback server/client connection. There were zero C++, C#, or linker warnings, zero failed or skipped tests, and zero Blueprint errors or load failures. The automated smoke check required a screenshot from each run.
 
-The installed MSVC directories are `14.36.32532`, `14.38.33130`, and `14.44.35207`; the table records the actual toolchain versions reported by UBT. The local result table (`results.md` in the output directory) links each engine's logs, test reports, screenshot, and package. Full warnings and toolchain paths are retained in each `result.json`.
+The installed MSVC directories are `14.36.32532`, `14.38.33130`, and `14.44.35207`; the table records the actual toolchain versions reported by UBT.
 
 ### Rendering scope
 
@@ -60,7 +60,7 @@ The targets reject versions outside this range. Modules inherit the selected tar
 
 ## Run the matrix
 
-Install PowerShell 7.2 or later, Git with Git LFS, the selected Unreal engines, Visual Studio C++ tools, and Windows SDKs accepted by those engines. Initialize both submodules and materialize their Git LFS assets before running. The runner discovers installed tools and records the compiler and SDK selected by UnrealBuildTool. It regenerates each target's build graph and recompiles the small Playground entry source so reused copies do not retain stale source lists and otherwise up-to-date builds still report their toolchains. It requires room for the selected materialized project copies plus at least 30 GiB of build/cook headroom.
+Install PowerShell 7.2 or later, Git with Git LFS, the selected Unreal engines, Visual Studio C++ tools, and Windows SDKs accepted by those engines. Initialize both submodules and materialize their Git LFS assets before running. The runner discovers installed tools and records the compiler and SDK selected by UnrealBuildTool. Allow space for one materialized project plus at least 30 GiB of build and cook headroom.
 
 SDK preflight checks the engine's allowed and software-version bounds before preparing its copy. UE 5.3 predates `Windows_SDK.json`; its explicit bounds match `MicrosoftPlatformSDK.Versions.cs`, including the 10.0.18362.0 software minimum. Newer engines use their installed JSON policy.
 
@@ -69,26 +69,26 @@ Avoid concurrent Unreal builds outside the runner. Installed engines share the u
 From the project directory in PowerShell:
 
 ```powershell
-# Full validation for all six engine versions.
-& .\Scripts\Test-UnrealCompatibility.ps1
-
-# Find compiler failures before cooking.
-& .\Scripts\Test-UnrealCompatibility.ps1 -Phases Build
-
-# Verify prerequisites and prepare copies without repeating acceptance stages.
+# Check prerequisites without creating a project copy.
 & .\Scripts\Test-UnrealCompatibility.ps1 -Phases @()
 
-# Run a subset, or resume selected checks after fixing a failure.
-& .\Scripts\Test-UnrealCompatibility.ps1 -EngineVersions '5.3','5.8' -Phases Tests,Blueprints,Package,Smoke,Network
+# Run all six engines sequentially after approving temporary project copies.
+& .\Scripts\Test-UnrealCompatibility.ps1 -AllowProjectCopy
+
+# Find compiler failures before cooking.
+& .\Scripts\Test-UnrealCompatibility.ps1 -AllowProjectCopy -Phases Build
+
+# Run a subset with its prerequisites.
+& .\Scripts\Test-UnrealCompatibility.ps1 -AllowProjectCopy -EngineVersions '5.3','5.8' -Phases Tests,Blueprints,Smoke,Network
 ```
 
-The default engine root is `C:\Program Files\Epic Games`; `-EngineRoot` overrides it. `-OutputRoot` defaults to `$HOME/OpenPF2-Playground-Compatibility`. Use a subdirectory there or a dedicated `$HOME/OpenPF2-Playground-<name>` directory for a separate run. A temporary unused drive alias keeps generated paths short enough for UE 5.3 and is removed on normal completion or an exception.
+The default engine root is `C:\Program Files\Epic Games`. Use `-EngineRoot` to override it. Before passing `-AllowProjectCopy`, confirm there is space for a temporary copy under `Intermediate/OpenPF2Validation` on the project drive. The runner verifies tracked inputs from Playground and both plugins. Add new files to Git before running. A temporary drive alias shortens build paths for UE 5.3.
 
-The runner copies materialized tracked files from Playground, OpenPF2, and EnhancedUnrealSpecs. It hashes build inputs, verifies new copies, and reuses previously verified read-only assets only while their hashes and metadata still match. It rejects unexpected source, content, or default configuration files in reused copies. Each engine has separate project, intermediate, binary, configuration, cook, package, and report directories. Commit new source files before running so they are included in the snapshot.
+Each engine runs in a fresh workspace. The runner includes Build for every nonempty selection and Package for Smoke. It releases the alias and removes the workspace, logs, test reports and packages after success or failure. On the next approved run it checks for interrupted workspaces, skips locked leases and stops if a process still references an abandoned workspace.
 
 ## Acceptance and evidence
 
-An engine passes only when all stages pass for the same source fingerprint, full engine version, changelist and editor module build ID. Without a build ID, the runner starts fresh. Each stage writes to a new log directory. Only warnings from the latest attempt of each retained stage appear in the summary. The six stages are
+An engine passes only when all six stages pass in one invocation. The runner records the source fingerprint, full engine version, changelist and editor module build ID when available. It never resumes earlier stages. Each stage has its own logs and contributes only its own warnings. The six stages are
 
 1. Development Editor and Game builds, including the applicable OpenPF2 modules.
 2. At least 1,886 passing OpenPF2 tests and 71 passing EnhancedUnrealSpecs tests, with zero failed, unrun, or warning results.
@@ -97,9 +97,7 @@ An engine passes only when all stages pass for the same source fingerprint, full
 5. Packaged map startup, an offscreen screenshot after 300 gameplay ticks, and a normal zero-code shutdown of that same rendered process. Benchmark mode advances at 30 simulated frames per second and exits after 30 simulated seconds. The screenshot's render-delay setting alone does not advance gameplay.
 6. A client joins a loopback editor server and loads the replicated Soul Cave map. Both processes must still be running after the five-second observation period, with no runtime errors in either log.
 
-Earlier Network passes did not check whether both processes stayed alive. To verify an existing compatible build, rerun `-Phases Network` with the same engine and output directory. Runs that omit Network can still show the earlier result.
-
-`<OutputRoot>/results.md` summarizes the matrix. Each engine's `result.json`, `Logs`, `Reports`, `Packages`, and `Runtime` directories contain its evidence. A repeated Build stage invalidates dependent stage results; a repeated Package stage invalidates its Smoke result. Compiler and engine warnings remain visible in the result file.
+`-OutputRoot` defaults to `Saved/Compatibility` and accepts subdirectories there. `results.md` covers only this invocation. Each selected engine gets a fresh `result.json` with phase results, warnings and toolchain details. Preflight alone writes `preflight.json` and leaves prior results intact. Rendered frames are linked from the summary and saved under `~/ReviewMaterial/OpenPF2Playground` within a shared 10 GB limit across projects. Identical frames for the same engine version reuse the existing file.
 
 Rendered screenshots need visual inspection, and these smoke checks do not replace an interactive gameplay test. Other platforms and untested patch releases require their own validation.
 
@@ -115,4 +113,4 @@ The runner preserves warning text in each engine's `result.json`. Warnings obser
 - Editor networking can report unsupported camera visualization components, a null particle notify, and navigation-data regeneration. These warnings do not prevent the loopback connection.
 - Installed-engine/editor warnings include missing AudioWidgets resources, editor data-storage widget and menu registration, trace-server availability, a timed-out HTTP connectivity probe, and a shader-worker job-object completion-port warning. UE 5.5 also reports capitalization differences when resolving the temporary drive alias to its physical path.
 
-These remaining warnings did not fail the documented acceptance stages. No warning has been hidden through compiler switches or test exclusions. Consult the per-engine logs for exact messages and affected packages.
+These remaining warnings did not fail the documented acceptance stages. No warning has been hidden through compiler switches or test exclusions. Consult each engine’s `result.json` for exact messages and affected packages.
