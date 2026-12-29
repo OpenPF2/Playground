@@ -305,6 +305,9 @@ foreach ($minor in $EngineVersions) {
             $assetInfo = Get-Item -LiteralPath $destination
             $assetInfo.IsReadOnly = $true
             $nextVerifiedInputs[$inputFile.RelativePath] = @{ Hash=$inputFile.Hash; LastWriteTicks=$assetInfo.LastWriteTimeUtc.Ticks }
+        } elseif ($destination -match '\.cpp$') {
+            # Without Git metadata, adaptive unity treats every writable copied source as modified.
+            (Get-Item -LiteralPath $destination).IsReadOnly = $true
         }
         $preparedCount++
         if ($preparedCount % 1000 -eq 0) { Write-Host "UE $engineVersion Prepared $preparedCount input files..." }
@@ -359,7 +362,7 @@ foreach ($minor in $EngineVersions) {
                     if (!$phaseResult.Toolchain.Count) { throw 'Build succeeded, but its compiler and SDK were not recorded. Inspect the build logs.' }
                 }
                 'Tests' {
-                    foreach ($suite in @(@{Name='OpenPF2'; Minimum=1886}, @{Name='EnhancedUnrealSpecs'; Minimum=71})) {
+                    foreach ($suite in @(@{Name='OpenPF2'; Minimum=1890}, @{Name='EnhancedUnrealSpecs'; Minimum=71})) {
                         $report = Join-Path $versionRoot "Reports\$($suite.Name)"
                         $testLog = Join-Path $logs "Tests-$($suite.Name).log"
                         $reportIndex = Join-Path $report 'index.json'

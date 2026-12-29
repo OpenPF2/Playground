@@ -2,7 +2,7 @@
 
 OpenPF2, Playground, and EnhancedUnrealSpecs have passed the Win64 matrix below. The project association is 5.3, which is also the asset-authoring baseline. Invoke another installed engine explicitly when building or testing that version.
 
-## Validated patch versions
+## Compatibility results before native tag migration
 
 Validation completed on 2026-12-29 UTC using the same source and asset fingerprint, `87FF673D21AD3A14B3C0708AB4A0A04D5758192DBE36BAC5EFD50785253B08B1`.
 
@@ -15,7 +15,7 @@ Validation completed on 2026-12-29 UTC using the same source and asset fingerpri
 | 5.7.4 | 14.44.35228 | 10.0.22621.0 | D3D12 | 2 | Passed |
 | 5.8.4 | 14.44.35228 | 10.0.22621.0 | D3D12 | 2 | Passed |
 
-Every row passed Development Editor and Game builds, all 1,887 OpenPF2 and 71 EnhancedUnrealSpecs cases, compilation of 257 Blueprints, Soul Cave cooking and packaging, delayed offscreen rendering with normal shutdown, and a loopback server/client connection. There were zero C++, C#, or linker warnings, zero failed or skipped tests, and zero Blueprint errors or load failures. The automated smoke check required a screenshot from each run.
+Every row passed Development Editor and Game builds, all 1,887 OpenPF2 and 71 EnhancedUnrealSpecs cases, compilation of 257 Blueprints, Soul Cave cooking and packaging, delayed offscreen rendering with normal shutdown, and a loopback server/client connection. There were zero C++, C#, or linker warnings, zero failed or skipped tests, and zero Blueprint errors or load failures. The automated smoke check required a screenshot from each run. This table predates the native tag changes.
 
 The installed MSVC directories are `14.36.32532`, `14.38.33130`, and `14.44.35207`; the table records the actual toolchain versions reported by UBT. The local result table (`results.md` in the output directory) links each engine's logs, test reports, screenshot, and package. Full warnings and toolchain paths are retained in each `result.json`.
 
@@ -27,7 +27,7 @@ This matrix validates the listed backends and patch releases on Win64. It does n
 
 ## Validated source revisions
 
-The matrix above used the current pins, OpenPF2 `27c081b85bde91ca6007c9178a1065ea84f4d3f2` and EnhancedUnrealSpecs `9c64a341e50385bab1e00a24f31208dfc84743b2`. Each engine ran in sequence using the same project inputs. Generated outputs were cleaned between runs.
+The compatibility matrix above used OpenPF2 `27c081b85bde91ca6007c9178a1065ea84f4d3f2` and EnhancedUnrealSpecs `9c64a341e50385bab1e00a24f31208dfc84743b2`. Each engine ran in sequence using the same project inputs. Generated outputs were cleaned between runs.
 
 The earlier 2026-10-19 matrix used OpenPF2 `c63f159` and EnhancedUnrealSpecs `a5a2677`. It covered UE 5.8.3 and 1,886 OpenPF2 tests.
 
@@ -60,6 +60,22 @@ The targets reject versions outside this range. Modules inherit the selected tar
 
 ## Run the matrix
 
+### Native gameplay tag migration
+
+For a new migration, first merge the plugin’s gameplay tag redirects into the project settings before opening older content. Use `Scripts/Migrate-NativeGameplayTags.ps1 -Mode Resave` with the UE 5.3 editor built from the current source. It loads every tracked Playground and OpenPF2 asset, validates the plugin's legacy-name redirects, refreshes and compiles every Blueprint, and saves Blueprints and other packages containing tags. The report compares canonical tag values before and after Blueprint reconstruction and refuses to save a package that loses values or retains invalid tags.
+
+After a successful resave, remove the copied redirects from Playground's `Config/DefaultGameplayTags.ini` and run the script with `-Mode Audit`. This starts a fresh editor process, requires zero active redirects, loads the same complete manifest, and compares the serialized values with the resave baseline. Keep the plugin's redirect map for consuming projects that still have older assets. Reports and logs are under `Saved/TagMigration-20261025`.
+
+The migration was validated on 2026-10-26 with OpenPF2 `a8776f7` and EnhancedUnrealSpecs `9c64a34`. The migration PR pins the later Plugin #70 merge (`2fe04e7`). The earlier migration run loaded all 7,802 tracked packages, refreshed and saved all 259 Blueprints, and saved 262 packages in total. The fresh redirect-free audit matched 6,011 serialized tag-value entries with zero invalid tags, legacy references, or comparison failures. Empty output-pin defaults that Blueprint reconstruction regenerates and Unreal discards on reload are excluded from the comparison; nonempty input and output defaults remain checked. Integration probes confirmed that missing nonempty input or output values fail the audit.
+
+Playground now has zero gameplay-tag redirects. OpenPF2 retains 723 redirects for older consuming projects. Ordinary framework tags use `PF2.*`; gameplay cues and trigger categories retain `GameplayCue.PF2.*` and `TriggerTagCategory.PF2.*`. The migration completes this existing naming scheme, including singular `PF2.CurrencyUnit.Coin.*`.
+
+The manifest includes all tracked `.uasset` and `.umap` files in both repositories, including third-party content and maps with embedded Blueprints. Missing packages, Git LFS pointers, legacy references, invalid tags, compilation errors, and changed baseline values fail the migration. Add new assets before creating the baseline so they enter the tracked manifest.
+
+The earlier migration matrix passed on UE 5.3.2 through 5.8.4 with 1,890 OpenPF2 and 71 EnhancedUnrealSpecs tests per engine (fingerprint `F5DE705FBA27CA7DEAFDC052D5CAD7811B1604E64DEA9D058B49BCA90153BD77`).
+
+### Compatibility matrix
+
 Install PowerShell 7.2 or later, Git with Git LFS, the selected Unreal engines, Visual Studio C++ tools, and Windows SDKs accepted by those engines. Initialize both submodules and materialize their Git LFS assets before running. The runner discovers installed tools and records the compiler and SDK selected by UnrealBuildTool. It regenerates each target's build graph and recompiles the small Playground entry source so reused copies do not retain stale source lists and otherwise up-to-date builds still report their toolchains. It requires room for the selected materialized project copies plus at least 30 GiB of build/cook headroom.
 
 SDK preflight checks the engine's allowed and software-version bounds before preparing its copy. UE 5.3 predates `Windows_SDK.json`; its explicit bounds match `MicrosoftPlatformSDK.Versions.cs`, including the 10.0.18362.0 software minimum. Newer engines use their installed JSON policy.
@@ -84,14 +100,14 @@ From the project directory in PowerShell:
 
 The default engine root is `C:\Program Files\Epic Games`; `-EngineRoot` overrides it. `-OutputRoot` defaults to `$HOME/OpenPF2-Playground-Compatibility`. Use a subdirectory there or a dedicated `$HOME/OpenPF2-Playground-<name>` directory for a separate run. A temporary unused drive alias keeps generated paths short enough for UE 5.3 and is removed on normal completion or an exception.
 
-The runner copies materialized tracked files from Playground, OpenPF2, and EnhancedUnrealSpecs. It hashes build inputs, verifies new copies, and reuses previously verified read-only assets only while their hashes and metadata still match. It rejects unexpected source, content, or default configuration files in reused copies. Each engine has separate project, intermediate, binary, configuration, cook, package, and report directories. Commit new source files before running so they are included in the snapshot.
+The runner copies materialized tracked files from Playground, OpenPF2, and EnhancedUnrealSpecs. It hashes build inputs, verifies new copies, and reuses previously verified read-only assets only while their hashes and metadata still match. Copied C++ files are also read-only so Unreal's adaptive unity heuristic treats them as clean sources. The isolated copies have no Git metadata; leaving every C++ file writable would mark every file as modified and exclude them all from unity builds. The runner still updates the Playground entry source timestamp to verify toolchain selection. It rejects unexpected source, content, or default configuration files in reused copies. Each engine has separate project, intermediate, binary, configuration, cook, package, and report directories. Commit new source files before running so they are included in the snapshot.
 
 ## Acceptance and evidence
 
 An engine passes only when all stages pass for the same source fingerprint, full engine version, changelist and editor module build ID. Without a build ID, the runner starts fresh. Each stage writes to a new log directory. Only warnings from the latest attempt of each retained stage appear in the summary. The six stages are
 
 1. Development Editor and Game builds, including the applicable OpenPF2 modules.
-2. At least 1,886 passing OpenPF2 tests and 71 passing EnhancedUnrealSpecs tests, with zero failed, unrun, or warning results.
+2. At least 1,890 passing OpenPF2 tests and 71 passing EnhancedUnrealSpecs tests, with zero failed, unrun, or warning results.
 3. Blueprint compilation with zero compilation errors or packages that fail to load.
 4. A complete Soul Cave cook, stage, package, and archive using that engine.
 5. Packaged map startup, an offscreen screenshot after 300 gameplay ticks, and a normal zero-code shutdown of that same rendered process. Benchmark mode advances at 30 simulated frames per second and exits after 30 simulated seconds. The screenshot's render-delay setting alone does not advance gameplay.
