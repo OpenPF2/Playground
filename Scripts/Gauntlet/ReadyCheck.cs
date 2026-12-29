@@ -51,7 +51,7 @@ namespace OpenPF2
 			Config.MaxDuration = 180;
 			Server.MapOverride = "/Engine/Maps/Entry?game=/Script/OpenPF2Playground.ReadyCheckGameMode" +
 				(Listen ? "?listen" : "");
-			const string Headless = " -NullRHI -nosound -unattended -ExecCmds=\"t.MaxFPS 60\"";
+			const string Headless = " -NullRHI -nosound -unattended -VerifyReadyGrant -ExecCmds=\"t.MaxFPS 60\"";
 			Server.CommandLine += $" -MULTIHOME=127.0.0.1 -port={Port}" + Headless;
 			Remote.DeferredLaunch = true;
 			Remote.MapOverride = $"127.0.0.1:{Port}";
@@ -93,15 +93,22 @@ namespace OpenPF2
 			}
 
 			var Commits = Ids(Authority.StdOut, "Commit");
+			var ServerGrants = Ids(Authority.StdOut, "ServerGrant");
 			var Owners = new HashSet<string>();
 			bool Complete = true;
 			foreach (var App in Apps)
 			{
 				var Requests = Ids(App.StdOut, "Request");
 				var Results = Ids(App.StdOut, "Received");
+				var OwnerGrants = Ids(App.StdOut, "OwnerGrant");
+				if (App.StdOut.Contains("ReadyCheck InvalidGrant"))
+				{
+					Fail("Missing, duplicated, replaced or incorrectly sourced grant.");
+					return;
+				}
 				if (App == Authority && !Listen)
 				{
-					if (Requests.Length + Results.Length != 0)
+					if (Requests.Length + Results.Length + OwnerGrants.Length != 0)
 					{
 						Fail("Dedicated server reported a local player.");
 						return;
@@ -109,32 +116,34 @@ namespace OpenPF2
 					continue;
 				}
 
-				if ((App != Authority && Ids(App.StdOut, "Commit").Length != 0) ||
-					Requests.Length > 1 || Results.Length > 1)
+				if ((App != Authority && Ids(App.StdOut, "Commit").Length + Ids(App.StdOut, "ServerGrant").Length != 0) ||
+					Requests.Length > 1 || Results.Length > 1 || OwnerGrants.Length > 1)
 				{
 					Fail("Duplicate owner event or client-side commit.");
 					return;
 				}
 
-				if (Requests.Length == 0 || Results.Length == 0)
+				if (Requests.Length == 0 || Results.Length == 0 || OwnerGrants.Length == 0)
 				{
 					Complete = false;
 					continue;
 				}
-				if (Requests[0] != Results[0] || !Owners.Add(Requests[0]))
+				if (Requests[0] != Results[0] || Requests[0] != OwnerGrants[0] || !Owners.Add(Requests[0]))
 				{
 					Fail("Readiness result was routed to the wrong player.");
 					return;
 				}
 			}
 
-			if (Commits.Length > (Listen ? 2 : 1) || Commits.Distinct().Count() != Commits.Length)
+			int ExpectedPlayers = Listen ? 2 : 1;
+			if (Commits.Length > ExpectedPlayers || Commits.Distinct().Count() != Commits.Length ||
+				ServerGrants.Length > ExpectedPlayers || ServerGrants.Distinct().Count() != ServerGrants.Length)
 			{
-				Fail("Unexpected or duplicate server commit.");
+				Fail("Unexpected or duplicate server grant or commit.");
 				return;
 			}
 
-			if (Complete && Owners.SetEquals(Commits))
+			if (Complete && Owners.SetEquals(Commits) && Owners.SetEquals(ServerGrants))
 			{
 				// Allow delayed duplicates to reach the logs before ending the session.
 				CompleteSince ??= DateTime.UtcNow;
