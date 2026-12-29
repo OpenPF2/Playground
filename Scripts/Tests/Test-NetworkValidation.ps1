@@ -18,16 +18,26 @@ $switch = $ast.Find({
 $network = $switch.Clauses | Where-Object { $_.Item1.Value -eq 'Network' }
 $run = [scriptblock]::Create($network.Item2.Extent.Text.Trim('{}'))
 
-$editor = $project = $map = 'fixture'
+# Evaluate the runner's assignments without running its preflight or starting Unreal.
+foreach ($variable in '$map', '$worldStartedPattern') {
+    $assignment = $ast.EndBlock.Statements | Where-Object {
+        $_ -is [Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -eq $variable
+    }
+    . ([scriptblock]::Create($assignment.Extent.Text))
+}
+$startup = 'LogWorld: Bringing World /Game/OpenPF2Playground/Maps/Lvl_SoulCave_PF2.Lvl_SoulCave_PF2 up for play (max tick rate 120)'
+if ($startup -notmatch $worldStartedPattern) { throw 'Soul Cave startup was not recognized' }
+if ($startup.Replace('Lvl_SoulCave_PF2', 'OtherMap') -match $worldStartedPattern) { throw 'Accepted a different map' }
+
+$editor = $project = 'fixture'
 $editorFlags = @()
-$worldStartedPattern = 'World ready'
 $logs = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($logs) | Out-Null
 
 function Start-OwnedProcess($Executable, $Arguments) {
     $role = if ($Arguments -contains '-server') { 'Server' } else { 'Client' }
     $log = Join-Path $logs "Network-$role.log"
-    Set-Content -LiteralPath $log -Value "IpNetDriver listening on port $port`nWorld ready`nWelcomed by server`nJoin succeeded"
+    Set-Content -LiteralPath $log -Value "IpNetDriver listening on port $port`n$startup`nWelcomed by server`nJoin succeeded"
     $command = if ($role -eq $exiting) { "exit $code" } else { 'Start-Sleep -Seconds 30' }
     $process = Start-Process -FilePath "$PSHOME/pwsh.exe" -ArgumentList "-NoProfile -Command $command" -WindowStyle Hidden -PassThru
     $children[$role] = [Diagnostics.Process]::GetProcessById($process.Id)
