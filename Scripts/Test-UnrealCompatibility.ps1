@@ -5,7 +5,7 @@ Build and exercise identical project inputs in isolated copies for every support
 .DESCRIPTION
 Run engines sequentially. Results are tied to actual source and asset fingerprints.
 Use -Phases Build to find compiler failures before cooking the complete matrix.
-Generated data stays separate for each engine. Shared source assets are never saved.
+Use -AllowProjectCopy for validation. Preflight (-Phases @()) creates no copy.
 #>
 [CmdletBinding()]
 param(
@@ -13,6 +13,7 @@ param(
     [string[]] $EngineVersions = @('5.3', '5.4', '5.5', '5.6', '5.7', '5.8'),
     [string] $EngineRoot = 'C:\Program Files\Epic Games',
     [string] $OutputRoot = '',
+    [switch] $AllowProjectCopy,
     [ValidateSet('Build', 'Tests', 'Blueprints', 'Package', 'Smoke', 'Network')]
     [string[]] $Phases = @('Build', 'Tests', 'Blueprints', 'Package', 'Smoke', 'Network')
 )
@@ -20,17 +21,21 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
+. "$PSScriptRoot\ValidationWorkspace.ps1"
+if ($Phases.Count -and !$AllowProjectCopy) {
+    throw 'Validation creates a temporary project per engine, one at a time. Explicit approval requires -AllowProjectCopy.'
+}
 $sourceRoot = Split-Path -Parent $PSScriptRoot
-$allowedOutputRoot = [IO.Path]::GetFullPath((Join-Path $HOME 'OpenPF2-Playground-Compatibility'))
+$allowedOutputRoot = [IO.Path]::GetFullPath((Join-Path $sourceRoot 'Saved\Compatibility'))
 if (!$OutputRoot) { $OutputRoot = $allowedOutputRoot }
 $OutputRoot = [IO.Path]::GetFullPath($OutputRoot)
-$namedWorkspace = [IO.Path]::GetDirectoryName($OutputRoot) -eq $HOME -and
-    [IO.Path]::GetFileName($OutputRoot) -match '^OpenPF2-Playground-[a-zA-Z0-9_-]+$'
-if (!$namedWorkspace -and $OutputRoot -ne $allowedOutputRoot -and !$OutputRoot.StartsWith($allowedOutputRoot + '\', [StringComparison]::OrdinalIgnoreCase)) {
-    throw 'Compatibility outputs must stay under $HOME\OpenPF2-Playground-Compatibility or in a dedicated $HOME\OpenPF2-Playground-<name> directory.'
+if ($OutputRoot -ne $allowedOutputRoot -and !$OutputRoot.StartsWith($allowedOutputRoot + '\', [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'Compatibility summaries must stay under this project''s Saved\Compatibility directory.'
 }
-[IO.Directory]::CreateDirectory($OutputRoot) | Out-Null
+
 $requiredPhases = @('Build', 'Tests', 'Blueprints', 'Package', 'Smoke', 'Network')
+if ($Phases.Count -and 'Build' -notin $Phases) { $Phases += 'Build' }
+if ('Smoke' -in $Phases -and 'Package' -notin $Phases) { $Phases += 'Package' }
 $map = '/Game/OpenPF2Playground/Maps/Lvl_SoulCave_PF2'
 $worldStartedPattern = 'Bringing World ' + [regex]::Escape($map) + '\..+ up for play'
 
@@ -49,32 +54,12 @@ function Get-FileDigest([string] $Path) {
     finally { $algorithm.Dispose(); $stream.Dispose() }
 }
 
-function Assert-SnapshotInputs([string] $ProjectRoot, [Collections.Generic.HashSet[string]] $ExpectedPaths) {
-    # Plugin categories and nested Plugins directories can both contain plugin roots.
-    $pending = [Collections.Generic.Stack[string]]::new()
-    $pending.Push($ProjectRoot)
-    while ($pending.Count) {
-        $directory = $pending.Pop()
-        foreach ($child in Get-ChildItem -LiteralPath $directory -Directory -Force) {
-            if ($child.Name -in @('Source', 'Content', 'Config', 'Platforms')) {
-                foreach ($file in Get-ChildItem -LiteralPath $child.FullName -Recurse -File -Force) {
-                    $relativePath = [IO.Path]::GetRelativePath($ProjectRoot, $file.FullName).Replace('\', '/')
-                    if (!$ExpectedPaths.Contains($relativePath)) {
-                        throw "Unexpected input in validation copy: $($file.FullName). Use a fresh OutputRoot or remove the extra file."
-                    }
-                }
-                continue
-            }
-            if ($directory -eq $ProjectRoot -and $child.Name -ne 'Plugins') { continue }
-            if ($child.Name -in @('Intermediate', 'Binaries', 'Saved', 'DerivedDataCache') -or $child.LinkType) { continue }
-            $pending.Push($child.FullName)
-        }
-    }
-}
-
 function Invoke-LoggedCommand([string] $Executable, [string[]] $Arguments, [string] $LogPath) {
     & $Executable @Arguments *> $LogPath
-    if ($LASTEXITCODE -ne 0) { throw "$Executable exited with $LASTEXITCODE. See $LogPath" }
+    if ($LASTEXITCODE -ne 0) {
+        Get-Content -LiteralPath $LogPath -Tail 20 | Write-Warning
+        throw "$Executable exited with $LASTEXITCODE."
+    }
 }
 
 function Read-RuntimeLog([string] $LogPath) {
@@ -94,10 +79,12 @@ function Wait-LogMatch([Diagnostics.Process] $Process, [string] $LogPath, [strin
     $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
     do {
         if ((Test-Path -LiteralPath $LogPath) -and ((Read-RuntimeLog $LogPath) -match $Pattern)) { return }
-        if ($Process.HasExited) { throw "Process exited with $($Process.ExitCode) before '$Pattern'. See $LogPath" }
+        if ($Process.HasExited) { break }
         Start-Sleep -Milliseconds 500
     } while ([DateTime]::UtcNow -lt $deadline)
-    throw "Timed out waiting for '$Pattern'. See $LogPath"
+    if (Test-Path -LiteralPath $LogPath) { Get-Content -LiteralPath $LogPath -Tail 20 | Write-Warning }
+    if ($Process.HasExited) { throw "Process exited with $($Process.ExitCode) before '$Pattern'." }
+    throw "Timed out waiting for '$Pattern'."
 }
 
 function Start-OwnedProcess([string] $Executable, [string[]] $Arguments) {
@@ -118,30 +105,20 @@ function Stop-OwnedProcess([Diagnostics.Process] $Process) {
     }
 }
 
-function Test-CompatibleResult($Previous, $Current) {
-    return $Previous.Contains('EngineBuildId') -and $Previous.EngineBuildId -and
-        $Previous.EngineBuildId -ceq $Current.EngineBuildId -and
-        $Previous.EngineVersion -eq $Current.EngineVersion -and
-        $Previous.Changelist -eq $Current.Changelist -and
-        $Previous.Fingerprint -eq $Current.Fingerprint
-}
-
 function Get-StepWarnings($Steps) {
     foreach ($step in $Steps.Values) {
         if ($step.Contains('WarningLines')) { $step.WarningLines }
     }
 }
 
+# A summary describes this invocation only. Never combine rows from separate builds.
+$matrix = [ordered]@{}
 function Write-MatrixSummary {
     $rows = @('# Unreal Engine compatibility results', '', '| Engine | Status | Build | Tests | Blueprints | Package | Smoke | Network |', '|---|---|---|---|---|---|---|---|')
-    $evidenceRows = @('', '| Engine | Offscreen RHI | Logs | Test reports | Screenshot | Packages | Recorded warnings |', '|---|---|---|---|---|---|---|')
-    foreach ($minor in @('5.3', '5.4', '5.5', '5.6', '5.7', '5.8')) {
-        $resultPath = Join-Path $OutputRoot "$minor\result.json"
-        if (!(Test-Path -LiteralPath $resultPath)) { continue }
-        $entry = Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json -AsHashtable
+    $evidenceRows = @('', '| Engine | Offscreen RHI | Screenshot | Recorded warnings |', '|---|---|---|---|')
+    foreach ($entry in $matrix.Values) {
         $states = @($requiredPhases | ForEach-Object { if ($entry.Steps.Contains($_)) { $entry.Steps[$_].Status } else { 'Not run' } })
-        $status = if ($entry.Fingerprint -ne $script:fingerprint) { 'Outdated inputs' }
-            elseif (@($states | Where-Object { $_ -ne 'Passed' }).Count -eq 0) { 'Passed' }
+        $status = if (@($states | Where-Object { $_ -ne 'Passed' }).Count -eq 0) { 'Passed' }
             elseif ($states -contains 'Failed') { 'Failed' }
             elseif ($states -contains 'Running') { 'Running' }
             else { 'Incomplete' }
@@ -151,19 +128,12 @@ function Write-MatrixSummary {
             $relativeScreenshot = [IO.Path]::GetRelativePath($OutputRoot, $entry.Steps.Smoke.Screenshot).Replace('\', '/')
             $screenshotLink = "[Frame](<$relativeScreenshot>)"
         }
-        $graphicsApi = 'Not run'
-        if ($entry.Steps.Contains('Smoke') -and $entry.Steps.Smoke.Contains('Runtime')) {
-            $renderLog = Join-Path $entry.Steps.Smoke.Runtime 'Rendered.log'
-            if (Test-Path -LiteralPath $renderLog) {
-                $rhiMatch = [regex]::Match((Read-RuntimeLog $renderLog), 'LogRHI: Using (?:Default|Forced) RHI: ([A-Za-z0-9]+)')
-                if ($rhiMatch.Success) { $graphicsApi = $rhiMatch.Groups[1].Value }
-            }
-        }
+        $graphicsApi = if ($entry.Steps.Contains('Smoke') -and $entry.Steps.Smoke.Contains('GraphicsApi')) { $entry.Steps.Smoke.GraphicsApi } else { 'Not recorded' }
         $warningCount = if ($entry.Contains('Warnings')) { @($entry.Warnings).Count } else { 0 }
-        $evidenceRows += "| $($entry.EngineVersion) | $graphicsApi | [Logs]($minor/Logs) | [OpenPF2]($minor/Reports/OpenPF2/index.json), [Specs]($minor/Reports/EnhancedUnrealSpecs/index.json) | $screenshotLink | [Packages]($minor/Packages) | $warningCount |"
+        $evidenceRows += "| $($entry.EngineVersion) | $graphicsApi | $screenshotLink | $warningCount |"
     }
     $rows += $evidenceRows
-    $rows += @('', 'Each engine directory contains result.json, Logs, Reports, Packages, and Runtime evidence.', 'A pass requires all six stages for the same source fingerprint. Test counts, warnings, compiler, and SDK are recorded in result.json.')
+    $rows += @('', 'A pass requires all six stages for the same source fingerprint. Test counts, warnings, compiler, and SDK are recorded in result.json.')
     [IO.File]::WriteAllLines((Join-Path $OutputRoot 'results.md'), $rows)
 }
 
@@ -188,8 +158,7 @@ foreach ($repository in @('', 'Plugins/OpenPF2', 'Plugins/EnhancedAutomationSpec
     }
 }
 $buildInputs = $inputFiles | Where-Object { $_.RelativePath -match '(^|/)(Source|Content|Config|Platforms|Shaders|Resources|Build)/|\.(uproject|uplugin)$' }
-$expectedPaths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-foreach ($inputFile in $inputFiles) { [void]$expectedPaths.Add($inputFile.RelativePath) }
+
 $fingerprintText = ($buildInputs | Sort-Object RelativePath | ForEach-Object { $_.RelativePath + ':' + $_.Hash }) -join [Environment]::NewLine
 $script:fingerprint = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($fingerprintText)))
 $programFilesX86 = [Environment]::GetFolderPath('ProgramFilesX86')
@@ -202,8 +171,10 @@ $sdkVersions = @(Get-ChildItem -LiteralPath $sdkIncludeRoot -Directory | Where-O
 if (!$sdkVersions.Count) { throw 'No Windows SDK headers were found.' }
 $sourceBytes = ($inputFiles | Measure-Object Length -Sum).Sum
 $drive = Get-PSDrive -Name ([IO.Path]::GetPathRoot($OutputRoot).Substring(0, 1))
-$missingCopies = @($EngineVersions | Where-Object { !(Test-Path -LiteralPath (Join-Path $OutputRoot "$_\Project")) }).Count
-if ($drive.Free -lt ($sourceBytes * $missingCopies + 30GB)) { throw 'Insufficient free space for the selected project copies plus 30 GiB of build/cook headroom.' }
+if ($Phases.Count -and $drive.Free -lt ($sourceBytes + 30GB)) {
+    throw 'Insufficient free space for one project copy plus 30 GiB of build/cook headroom.'
+}
+[IO.Directory]::CreateDirectory($OutputRoot) | Out-Null
 $preflight = @{
     Fingerprint = $fingerprint
     SourceBytes = $sourceBytes
@@ -213,25 +184,9 @@ $preflight = @{
 }
 $preflight | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $OutputRoot 'preflight.json')
 
-$hasFailures = $false
-# UE 5.3 enforces a 260-character build-output limit. A temporary alias shortens the build paths.
-$driveAlias = $null
-$occupiedDrives = @([IO.Directory]::GetLogicalDrives() | ForEach-Object { $_.Substring(0, 2).ToUpperInvariant() })
-foreach ($letter in 90..68) {
-    $candidate = ([char]$letter).ToString() + ':'
-    if ($candidate -notin $occupiedDrives) { $driveAlias = $candidate; break }
-}
-if (!$driveAlias) { throw 'No unused drive letter is available for the isolated build paths.' }
-& "$env:SystemRoot\System32\subst.exe" $driveAlias $OutputRoot
-if ($LASTEXITCODE -ne 0) { throw "Cannot create the temporary build alias $driveAlias." }
-$shortOutputRoot = $driveAlias + '\'
-Write-Host "Using temporary build alias $driveAlias for $OutputRoot"
-try {
-foreach ($minor in $EngineVersions) {
-    $versionRoot = Join-Path $OutputRoot $minor
-    $projectRoot = Join-Path $versionRoot 'Project'
-    $logRoot = Join-Path $versionRoot 'Logs'
-    foreach ($directory in @($versionRoot, $projectRoot, $logRoot)) { [IO.Directory]::CreateDirectory($directory) | Out-Null }
+if ($Phases.Count) { Clear-InterruptedValidation }
+$script:hasFailures = $false
+function Invoke-EngineValidation([string] $minor) {
     $engine = Join-Path $EngineRoot "UE_$minor\Engine"
     $version = Get-Content -LiteralPath (Join-Path $engine 'Build\Build.version') -Raw | ConvertFrom-Json
     if ("$($version.MajorVersion).$($version.MinorVersion)" -ne $minor) { throw "Installed engine does not match UE $minor." }
@@ -263,70 +218,37 @@ foreach ($minor in $EngineVersions) {
     if (@($sdkVersions | Where-Object { [version]$_ -ge $minimumSdkVersion -and [version]$_ -le $maximumSdkVersion }).Count -eq 0) {
         throw "No installed Windows SDK satisfies UE $engineVersion ($minimumSdkVersion through $maximumSdkVersion)."
     }
-    Write-Host "UE $engineVersion Preparing isolated project..."
-    $manifestPath = Join-Path $versionRoot 'inputs.json'
-    if (Test-Path -LiteralPath $manifestPath) {
-        $currentPaths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-        foreach ($inputFile in $inputFiles) { [void]$currentPaths.Add($inputFile.RelativePath) }
-        foreach ($previousPath in (Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json)) {
-            if (!$currentPaths.Contains($previousPath)) {
-                $obsoleteFile = Resolve-ChildPath $projectRoot $previousPath
-                if (Test-Path -LiteralPath $obsoleteFile -PathType Leaf) {
-                    (Get-Item -LiteralPath $obsoleteFile).IsReadOnly = $false
-                    Remove-Item -LiteralPath $obsoleteFile
-                }
-            }
-        }
-    }
-    $verifiedInputsPath = Join-Path $versionRoot 'verified-inputs.json'
-    $verifiedInputs = @{}
-    if (Test-Path -LiteralPath $verifiedInputsPath) { $verifiedInputs = Get-Content -LiteralPath $verifiedInputsPath -Raw | ConvertFrom-Json -AsHashtable }
-    $nextVerifiedInputs = @{}
-    $preparedCount = 0
-    foreach ($inputFile in $inputFiles) {
-        $destination = Resolve-ChildPath $projectRoot $inputFile.RelativePath
-        $isAsset = $destination -match '\.(uasset|umap)$'
-        $destinationInfo = if (Test-Path -LiteralPath $destination) { Get-Item -LiteralPath $destination } else { $null }
-        $cachedInput = $verifiedInputs[$inputFile.RelativePath]
-        # Reuse only immutable assets whose content was verified previously and whose metadata is unchanged.
-        $canReuseAsset = $isAsset -and $null -ne $destinationInfo -and $null -ne $cachedInput -and
-            $destinationInfo.IsReadOnly -and $destinationInfo.Length -eq $inputFile.Length -and
-            $destinationInfo.LastWriteTimeUtc.Ticks -eq $cachedInput.LastWriteTicks -and $cachedInput.Hash -eq $inputFile.Hash
-        if ($canReuseAsset) {
-            $nextVerifiedInputs[$inputFile.RelativePath] = $cachedInput
-            $preparedCount++
-            continue
-        }
-        [IO.Directory]::CreateDirectory((Split-Path -Parent $destination)) | Out-Null
-        if (Test-Path -LiteralPath $destination) { (Get-Item -LiteralPath $destination).IsReadOnly = $false }
-        [IO.File]::Copy($inputFile.Source, $destination, $true)
-        if ((Get-FileDigest $destination) -ne $inputFile.Hash) { throw "Input changed during snapshot preparation: $($inputFile.RelativePath)" }
-        if ($isAsset) {
-            $assetInfo = Get-Item -LiteralPath $destination
-            $assetInfo.IsReadOnly = $true
-            $nextVerifiedInputs[$inputFile.RelativePath] = @{ Hash=$inputFile.Hash; LastWriteTicks=$assetInfo.LastWriteTimeUtc.Ticks }
-        }
-        $preparedCount++
-        if ($preparedCount % 1000 -eq 0) { Write-Host "UE $engineVersion Prepared $preparedCount input files..." }
-    }
-    $nextVerifiedInputs | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $verifiedInputsPath
-    ConvertTo-Json -InputObject @($inputFiles.RelativePath) | Set-Content -LiteralPath $manifestPath
-    Assert-SnapshotInputs $projectRoot $expectedPaths
-    $project = Join-Path $shortOutputRoot "$minor\Project\OpenPF2Playground.uproject"
-    $resultPath = Join-Path $versionRoot 'result.json'
-    # Custom builds may share a zero changelist. Without a module build ID, fail closed.
+    if (!$Phases.Count) { Write-Host "UE $engineVersion preflight passed"; return }
+    $summaryRoot = Join-Path $OutputRoot $minor
+    [IO.Directory]::CreateDirectory($summaryRoot) | Out-Null
+    $resultPath = Join-Path $summaryRoot 'result.json'
     $modules = Join-Path $engine 'Binaries\Win64\UnrealEditor.modules'
     $buildId = if (Test-Path -LiteralPath $modules) {
         (Get-Content -LiteralPath $modules -Raw | ConvertFrom-Json -AsHashtable)['BuildId']
     }
     $result = @{ EngineBuildId = $buildId; EngineVersion = $engineVersion; Changelist = $version.Changelist; Fingerprint = $fingerprint; Steps = [ordered]@{} }
-    if (Test-Path -LiteralPath $resultPath) {
-        $previousResult = Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json -AsHashtable
-        if (Test-CompatibleResult $previousResult $result) { $result = $previousResult }
-    }
-    $result.Warnings = @(Get-StepWarnings $result.Steps | Sort-Object -Unique)
+    $matrix[$minor] = $result
     $result.SDKRequirements = $sdkRequirements
     $result | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $resultPath
+    Write-MatrixSummary
+    Invoke-ValidationWorkspace ${function:Invoke-EngineChecks}
+}
+
+function Invoke-EngineChecks([string] $versionRoot, [string] $driveAlias) {
+    Write-Host "UE $engineVersion Preparing isolated project..."
+    $projectRoot = Join-Path $versionRoot 'Project'
+    $preparedCount = 0
+    foreach ($inputFile in $inputFiles) {
+        $destination = Resolve-ChildPath $projectRoot $inputFile.RelativePath
+        [IO.Directory]::CreateDirectory((Split-Path -Parent $destination)) | Out-Null
+        [IO.File]::Copy($inputFile.Source, $destination)
+        if ((Get-FileDigest $destination) -ne $inputFile.Hash) { throw "Input changed during snapshot preparation: $($inputFile.RelativePath)" }
+        # Protect assets and keep copied sources eligible for unity builds.
+        if ($destination -match '\.(uasset|umap|cpp)$') { (Get-Item -LiteralPath $destination).IsReadOnly = $true }
+        $preparedCount++
+        if ($preparedCount % 1000 -eq 0) { Write-Host "UE $engineVersion Prepared $preparedCount input files..." }
+    }
+    $project = "$driveAlias\Project\OpenPF2Playground.uproject"
     $ddcArguments = @()
     if ([IO.File]::ReadAllText((Join-Path $engine 'Config\BaseEngine.ini')).Contains('[InstalledNoZenLocalFallback]')) {
         $ddcArguments = @('-ddc=InstalledNoZenLocalFallback')
@@ -335,14 +257,10 @@ foreach ($minor in $EngineVersions) {
     $commonArguments = @($project) + $editorFlags
     foreach ($phase in $requiredPhases | Where-Object { $_ -in $Phases }) {
         Write-Host "UE $engineVersion $phase starting at $([DateTimeOffset]::Now.ToString('o'))"
-        if ($phase -eq 'Build') {
-            foreach ($dependentPhase in $requiredPhases | Where-Object { $_ -ne 'Build' }) { [void]$result.Steps.Remove($dependentPhase) }
-        } elseif ($phase -eq 'Package') { [void]$result.Steps.Remove('Smoke') }
-        # Never scan a previous attempt's logs, even when a rerun stops halfway through Tests.
-        $logs = Join-Path $logRoot ("$phase-" + [guid]::NewGuid().ToString('N').Substring(0, 12))
+
+        $logs = Join-Path $versionRoot "Logs\$phase"
         [IO.Directory]::CreateDirectory($logs) | Out-Null
-        $result.Steps[$phase] = @{ LogDirectory = $logs; Status = 'Running'; StartedUtc = [DateTime]::UtcNow.ToString('o') }
-        $result.Warnings = @(Get-StepWarnings $result.Steps | Sort-Object -Unique)
+        $result.Steps[$phase] = @{ Status = 'Running'; StartedUtc = [DateTime]::UtcNow.ToString('o') }
         $result | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $resultPath
         Write-MatrixSummary
         $phaseResult = $result.Steps[$phase]
@@ -350,13 +268,11 @@ foreach ($minor in $EngineVersions) {
             if ($phase -ne 'Build' -and (!$result.Steps.Contains('Build') -or $result.Steps.Build.Status -ne 'Passed')) { throw 'A successful Build stage for these inputs is required first.' }
             switch ($phase) {
                 'Build' {
-                    # Recompile one small source so even warm builds report the compiler and SDK actually used.
-                    (Get-Item -LiteralPath (Join-Path $projectRoot 'Source\OpenPF2Playground\OpenPF2Playground.cpp')).LastWriteTimeUtc = [DateTime]::UtcNow
                     foreach ($target in @('OpenPF2PlaygroundEditor', 'OpenPF2Playground')) {
                         Invoke-LoggedCommand $build @($target, 'Win64', 'Development', "-Project=$project", '-WaitMutex', '-NoHotReloadFromIDE', '-NoUBTMakefiles', "-Log=$logs\UBT-$target.log") (Join-Path $logs "Build-$target.log")
                     }
                     $phaseResult.Toolchain = @(Get-ChildItem -LiteralPath $logs -Filter 'Build-*.log' | Select-String -Pattern 'Using Visual Studio.*toolchain.*SDK' | ForEach-Object Line | Sort-Object -Unique)
-                    if (!$phaseResult.Toolchain.Count) { throw 'Build succeeded, but its compiler and SDK were not recorded. Inspect the build logs.' }
+                    if (!$phaseResult.Toolchain.Count) { throw 'Build succeeded, but its compiler and SDK were not recorded.' }
                 }
                 'Tests' {
                     foreach ($suite in @(@{Name='OpenPF2'; Minimum=1886}, @{Name='EnhancedUnrealSpecs'; Minimum=71})) {
@@ -366,8 +282,10 @@ foreach ($minor in $EngineVersions) {
                         if (Test-Path -LiteralPath $reportIndex) { Remove-Item -LiteralPath $reportIndex }
                         Invoke-LoggedCommand $editor ($commonArguments + @('-NullRHI', "-ExecCmds=Automation RunTests $($suite.Name)", '-TestExit=Automation Test Queue Empty', "-ReportExportPath=$report", "-abslog=$testLog", '-stdout', '-FullStdOutLogOutput')) (Join-Path $logs "Tests-$($suite.Name)-Console.log")
                         $testReport = Get-Content -LiteralPath $reportIndex -Raw | ConvertFrom-Json
-                        if ($testReport.succeeded -lt $suite.Minimum -or $testReport.failed -ne 0 -or $testReport.notRun -ne 0 -or $testReport.succeededWithWarnings -ne 0) { throw "Incomplete or failing $($suite.Name) suite. See $report" }
-                        $phaseResult[$suite.Name] = @{ Succeeded=$testReport.succeeded; Failed=$testReport.failed; NotRun=$testReport.notRun; Warnings=$testReport.succeededWithWarnings; Report=$report }
+                        $phaseResult[$suite.Name] = @{ Succeeded=$testReport.succeeded; Failed=$testReport.failed; NotRun=$testReport.notRun; Warnings=$testReport.succeededWithWarnings }
+                        if ($testReport.succeeded -lt $suite.Minimum -or $testReport.failed -ne 0 -or $testReport.notRun -ne 0 -or $testReport.succeededWithWarnings -ne 0) {
+                            throw "$($suite.Name) reported $($testReport.succeeded) passes, $($testReport.failed) failures, $($testReport.notRun) skipped and $($testReport.succeededWithWarnings) warnings."
+                        }
                     }
                 }
                 'Blueprints' {
@@ -386,14 +304,13 @@ foreach ($minor in $EngineVersions) {
                     $blueprintText = [IO.File]::ReadAllText($blueprintLog)
                     if ($blueprintText -notmatch 'Compiling Completed with (\d+) errors and (\d+) warnings and (\d+) blueprints that failed to load') { throw 'Blueprint commandlet did not report its compile totals.' }
                     $phaseResult.Errors = [int]$Matches[1]; $phaseResult.Warnings = [int]$Matches[2]; $phaseResult.FailedToLoad = [int]$Matches[3]
-                    if ($phaseResult.Errors -ne 0 -or $phaseResult.FailedToLoad -ne 0) { throw "Blueprint failures. See $blueprintLog" }
+                    if ($phaseResult.Errors -ne 0 -or $phaseResult.FailedToLoad -ne 0) { throw "Blueprint compilation had $($phaseResult.Errors) errors and $($phaseResult.FailedToLoad) load failures." }
                     $phaseResult.Compiled = [regex]::Matches($blueprintText, 'Loading and Compiling:').Count
                     if ($phaseResult.Compiled -lt 257) { throw "Only $($phaseResult.Compiled) Blueprints compiled; at least 257 existing project/plugin Blueprints are required." }
                 }
                 'Package' {
                     $archive = Join-Path $versionRoot 'Packages'
                     Invoke-LoggedCommand $uat (@('BuildCookRun', "-project=$project", '-nop4', '-platform=Win64', '-clientconfig=Development', "-map=$map", '-build', '-cook', '-stage', '-pak', '-iostore', '-package', '-archive', "-archivedirectory=$archive", '-unattended', '-utf8output', '-nocompileeditor') + $ddcArguments) (Join-Path $logs 'Package.log')
-                    $phaseResult.Archive = $archive
                 }
                 'Smoke' {
                     # The cooked map must reach play, render a settled frame, and shut down normally.
@@ -401,7 +318,7 @@ foreach ($minor in $EngineVersions) {
                     $game = Join-Path $versionRoot 'Packages\Windows\OpenPF2Playground\Binaries\Win64\OpenPF2Playground.exe'
                     $runtimeRoot = Join-Path $versionRoot ('Runtime\' + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss'))
                     [IO.Directory]::CreateDirectory($runtimeRoot) | Out-Null
-                    $phaseResult.Runtime = $runtimeRoot
+
                     $smokeLog = Join-Path $runtimeRoot 'Rendered.log'
                     $smokeProcess = $null
                     try {
@@ -415,12 +332,20 @@ foreach ($minor in $EngineVersions) {
                         Wait-LogMatch $smokeProcess $smokeLog 'High resolution screenshot saved as'
                         $screenshots = @(Get-ChildItem -LiteralPath $runtimeRoot -Recurse -Filter 'HighresScreenshot*.png' -File)
                         if (!$screenshots.Count) { throw 'No rendered screenshot was produced.' }
-                        $phaseResult.Screenshot = $screenshots[-1].FullName
+                        $frame = $screenshots[-1].FullName
                         if (!$smokeProcess.WaitForExit(300000)) { throw 'Packaged clean shutdown timed out.' }
                         if ($smokeProcess.ExitCode -ne 0) { throw "Packaged clean exit failed with $($smokeProcess.ExitCode)." }
                         Assert-RuntimeLog $smokeLog
                         if ([IO.File]::ReadAllText($smokeLog) -notmatch 'LogExit: Exiting') { throw 'Normal engine shutdown was not logged.' }
                         $phaseResult.CleanExitCode = $smokeProcess.ExitCode
+                        if ((Read-RuntimeLog $smokeLog) -match 'LogRHI: Using (?:Default|Forced) RHI: ([A-Za-z0-9]+)') {
+                            $phaseResult.GraphicsApi = $Matches[1]
+                        }
+                        $name = "UE-$engineVersion-$((Get-FileHash -LiteralPath $frame).Hash.Substring(0,16)).png"
+                        $namedFrame = Join-Path $runtimeRoot $name
+                        Move-Item -LiteralPath $frame -Destination $namedFrame
+                        $phaseResult.Screenshot = & "$PSScriptRoot\Save-ReviewMaterial.ps1" -Project OpenPF2Playground -Path $namedFrame
+                        Write-Host "Review frame: $($phaseResult.Screenshot)"
                     } finally { Stop-OwnedProcess $smokeProcess }
                 }
                 'Network' {
@@ -457,13 +382,13 @@ foreach ($minor in $EngineVersions) {
             Write-Host "UE $engineVersion $phase PASSED"
         } catch {
             $phaseResult.Status = 'Failed'; $phaseResult.Error = $_.Exception.Message
-            $hasFailures = $true
+            $script:hasFailures = $true
             Write-Warning "UE $engineVersion $phase FAILED: $($_.Exception.Message)"
         } finally {
             $phaseResult.CompletedUtc = [DateTime]::UtcNow.ToString('o')
             $currentLogs = @(Get-ChildItem -LiteralPath $logs -Filter '*.log' | Where-Object { $_.Name -match '^(Build-|Tests-|Blueprints\.log$|Package\.log$|Network-)' -and $_.Name -notmatch '-Console\.log$' })
-            if ($phase -eq 'Smoke' -and $phaseResult.Contains('Runtime')) {
-                $currentLogs += @(Get-ChildItem -LiteralPath $phaseResult.Runtime -Filter '*.log' -File)
+            if ($phase -eq 'Smoke' -and (Test-Path -LiteralPath (Join-Path $versionRoot 'Runtime'))) {
+                $currentLogs += @(Get-ChildItem -LiteralPath (Join-Path $versionRoot 'Runtime') -Filter '*.log' -File -Recurse)
             }
             $phaseResult.WarningLines = @($currentLogs | Select-String -Pattern 'Log\w+: Warning:.*|^WARNING:.*$|^.*warning (?:C|CS|LNK)\d+.*$|^The config file .*will be staged, but is not explicitly allowed or denied\..*$' -AllMatches | ForEach-Object { $_.Matches.Value } | Sort-Object -Unique)
             $result.Warnings = @(Get-StepWarnings $result.Steps | Sort-Object -Unique)
@@ -473,8 +398,7 @@ foreach ($minor in $EngineVersions) {
         if ($phaseResult.Status -eq 'Failed') { break }
     }
 }
-Write-MatrixSummary
-if ($hasFailures) { exit 1 }
-} finally {
-    & "$env:SystemRoot\System32\subst.exe" $driveAlias /d
-}
+
+foreach ($minor in $EngineVersions) { Invoke-EngineValidation $minor }
+if ($Phases.Count) { Write-MatrixSummary }
+if ($script:hasFailures) { exit 1 }
