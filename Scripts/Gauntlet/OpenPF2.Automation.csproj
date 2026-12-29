@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>$(OpenPF2AutomationFramework)</TargetFramework>
+    <Configuration Condition="'$(Configuration)' == ''">Development</Configuration>
+    <Configurations>Debug;Development;Release</Configurations>
+    <OutputPath>../../Binaries/DotNET/OpenPF2.Automation</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Gauntlet.Automation" HintPath="$(OpenPF2AutomationTool)/AutomationScripts/Gauntlet/Gauntlet.Automation.dll" Private="false" />
+    <Reference Include="AutomationUtils.Automation" HintPath="$(OpenPF2AutomationTool)/AutomationUtils/AutomationUtils.Automation.dll" Private="false" />
+    <Reference Include="UnrealBuildTool" HintPath="$(OpenPF2AutomationTool)/UnrealBuildTool.dll" Private="false" />
+    <Reference Include="EpicGames.Core" HintPath="$(OpenPF2AutomationTool)/EpicGames.Core.dll" Private="false" />
+    <Reference Include="Microsoft.Extensions.Logging.Abstractions" HintPath="$(OpenPF2AutomationTool)/Microsoft.Extensions.Logging.Abstractions.dll" Private="false" />
+  </ItemGroup>
+</Project>
