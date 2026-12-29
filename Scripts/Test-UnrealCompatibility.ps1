@@ -22,6 +22,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 . "$PSScriptRoot\ValidationWorkspace.ps1"
+. "$PSScriptRoot\AutomationResults.ps1"
 if ($Phases.Count -and !$AllowProjectCopy) {
     throw 'Validation creates a temporary project per engine, one at a time. Explicit approval requires -AllowProjectCopy.'
 }
@@ -275,17 +276,26 @@ function Invoke-EngineChecks([string] $versionRoot, [string] $driveAlias) {
                     if (!$phaseResult.Toolchain.Count) { throw 'Build succeeded, but its compiler and SDK were not recorded.' }
                 }
                 'Tests' {
-                    foreach ($suite in @(@{Name='OpenPF2'; Minimum=1886}, @{Name='EnhancedUnrealSpecs'; Minimum=71})) {
+                    foreach ($suite in @(
+                        @{Name='OpenPF2'; Module='OpenPF2Tests'}
+                        @{Name='EnhancedUnrealSpecs'; Module='EnhancedAutomationSpecFramework'}
+                    )) {
                         $report = Join-Path $versionRoot "Reports\$($suite.Name)"
                         $testLog = Join-Path $logs "Tests-$($suite.Name).log"
                         $reportIndex = Join-Path $report 'index.json'
                         if (Test-Path -LiteralPath $reportIndex) { Remove-Item -LiteralPath $reportIndex }
-                        Invoke-LoggedCommand $editor ($commonArguments + @('-NullRHI', "-ExecCmds=Automation RunTests $($suite.Name)", '-TestExit=Automation Test Queue Empty', "-ReportExportPath=$report", "-abslog=$testLog", '-stdout', '-FullStdOutLogOutput')) (Join-Path $logs "Tests-$($suite.Name)-Console.log")
+                        Invoke-LoggedCommand $editor ($commonArguments + @('-NullRHI', "-ExecCmds=Module List,Automation RunTests $($suite.Name)", '-TestExit=Automation Test Queue Empty', "-ReportExportPath=$report", "-abslog=$testLog", '-stdout', '-FullStdOutLogOutput')) (Join-Path $logs "Tests-$($suite.Name)-Console.log")
+                        $selection = Get-AutomationSelection $suite.Name $suite.Module $testLog
                         $testReport = Get-Content -LiteralPath $reportIndex -Raw | ConvertFrom-Json
-                        $phaseResult[$suite.Name] = @{ Succeeded=$testReport.succeeded; Failed=$testReport.failed; NotRun=$testReport.notRun; Warnings=$testReport.succeededWithWarnings }
-                        if ($testReport.succeeded -lt $suite.Minimum -or $testReport.failed -ne 0 -or $testReport.notRun -ne 0 -or $testReport.succeededWithWarnings -ne 0) {
-                            throw "$($suite.Name) reported $($testReport.succeeded) passes, $($testReport.failed) failures, $($testReport.notRun) skipped and $($testReport.succeededWithWarnings) warnings."
+                        $phaseResult[$suite.Name] = @{
+                            Module = $suite.Module
+                            Discovered = $selection.Count
+                            Succeeded = $testReport.succeeded
+                            Failed = $testReport.failed
+                            NotRun = $testReport.notRun
+                            Warnings = $testReport.succeededWithWarnings
                         }
+                        Assert-AutomationResults $suite.Name $selection $testReport
                     }
                 }
                 'Blueprints' {
