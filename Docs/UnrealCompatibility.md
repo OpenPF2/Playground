@@ -91,11 +91,13 @@ Each engine runs in a fresh workspace. The runner includes Build for every nonem
 An engine passes only when all six stages pass in one invocation. The runner records the source fingerprint, full engine version, changelist and editor module build ID when available. It never resumes earlier stages. Each stage has its own logs and contributes only its own warnings. The six stages are
 
 1. Development Editor and Game builds, including the applicable OpenPF2 modules.
-2. At least 1,886 passing OpenPF2 tests and 71 passing EnhancedUnrealSpecs tests, with zero failed, unrun, or warning results.
+2. For OpenPF2 and EnhancedUnrealSpecs, verify that `OpenPF2Tests` and `EnhancedAutomationSpecFramework` respectively are loaded before discovery. Each suite must list at least one test. Every full path selected by `Automation RunTests` must appear exactly once in the JSON report with a successful result, zero errors and zero warnings. Missing, duplicate, unexpected or unfinished results fail validation.
 3. Blueprint compilation with zero compilation errors or packages that fail to load.
 4. A complete Soul Cave cook, stage, package, and archive using that engine.
 5. Packaged map startup, an offscreen screenshot after 300 gameplay ticks, and a normal zero-code shutdown of that same rendered process. Benchmark mode advances at 30 simulated frames per second and exits after 30 simulated seconds. The screenshot's render-delay setting alone does not advance gameplay.
 6. A client joins a loopback editor server and loads the replicated Soul Cave map. Both processes must still be running after the five-second observation period, with no runtime errors in either log.
+
+The runner reads the selection from the same editor process as the report and checks the number of listed paths against Unreal’s discovery total. Counts in the historical matrix are observations. A test that never registers in an otherwise loaded module is invisible to this check.
 
 `-OutputRoot` defaults to `Saved/Compatibility` and accepts subdirectories there. `results.md` covers only this invocation. Each selected engine gets a fresh `result.json` with phase results, warnings and toolchain details. Preflight alone writes `preflight.json` and leaves prior results intact. Rendered frames are linked from the summary and saved under `~/ReviewMaterial/OpenPF2Playground` within a shared 10 GB limit across projects. Identical frames for the same engine version reuse the existing file.
 
